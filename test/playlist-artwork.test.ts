@@ -4,7 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { playlistItemId, readArtworkIndex } from "../src/services/playlist-artwork";
-import { truncate, wrapIndex } from "../src/actions/playlist-dial-helpers";
+import { itemsFor, sourceOf, truncate, wrapIndex } from "../src/actions/playlist-dial-helpers";
 
 describe("playlistItemId", () => {
 	it("reads the PID as a signed 64-bit integer", () => {
@@ -53,5 +53,22 @@ describe("dial helpers", () => {
 	it("truncates with an ellipsis", () => {
 		expect(truncate("Power Pop Essentials", 14)).toBe("Power Pop Ess…");
 		expect(truncate("Get Up!", 14)).toBe("Get Up!");
+	});
+});
+
+describe("playlist dial source", () => {
+	it("defaults to playlists for missing or unknown values", () => {
+		expect(sourceOf(undefined)).toBe("playlists");
+		expect(sourceOf("albums")).toBe("playlists");
+		expect(sourceOf("stations")).toBe("stations");
+		expect(sourceOf("both")).toBe("both");
+	});
+
+	it("lists stations, playlists, or stations then playlists", () => {
+		const stations = ["Ryan's Station", "Discovery Station"];
+		const playlists = ["Road Trip", "Focus"];
+		expect(itemsFor("stations", stations, playlists)).toEqual(stations);
+		expect(itemsFor("playlists", stations, playlists)).toEqual(playlists);
+		expect(itemsFor("both", stations, playlists)).toEqual([...stations, ...playlists]);
 	});
 });

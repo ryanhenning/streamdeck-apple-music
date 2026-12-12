@@ -13,7 +13,9 @@
 #   thumbnails {items:[{src,dst}], size} -> resize artwork JPEGs to small PNGs for the touch strip
 #   nowPlaying           -> title / artist / status from Windows media controls
 #   favorite             -> press the now-playing bar's Favorite button
-#   playStation {kind}   -> start "<Name>'s Station" (kind=personal) or "Discovery Station" (kind=discovery)
+#   playStation {kind, title} -> start "<Name>'s Station" (kind=personal), "Discovery Station" (kind=discovery),
+#                        or, when title is given, the Home page station tile with that title
+#   listStations         -> titles of the tiles on the Home page's "Stations for You" shelf
 #   ping
 
 $ErrorActionPreference = 'Stop'
@@ -338,52 +340,99 @@ function Invoke-FavoriteCurrent {
 	return [ordered]@{ before = $before; after = $button.Current.Name }
 }
 
-function Find-StationTile($win, [string]$kind) {
+function Get-TileTitle($tile) {
+	$titleEl = Find-ById $tile 'TitleTextBlock'
+	if ($titleEl) { return $titleEl.Current.Name }
+	return ''
+}
+
+function Get-StationShelfTiles($win) {
 	# Home page > "Stations for You" shelf. Tiles are GridViewItems without an AutomationId; their title is a
-	# Text element with AutomationId 'TitleTextBlock' ("Ryan's Station", "Discovery Station").
+	# Text element with AutomationId 'TitleTextBlock' ("Ryan's Station", "Discovery Station", ...). The shelf
+	# is found from its header: the nearest ancestor of the header that holds tiles is the shelf.
+	$tileCond = New-Object System.Windows.Automation.PropertyCondition($AE::ClassNameProperty, 'GridViewItem')
+	$headerCond = New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, 'Stations for You')
+	$header = $win.FindFirst($TreeScope::Descendants, $headerCond)
+	if (-not $header) { return @() }
+	$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+	$node = $header
+	for ($depth = 0; $depth -lt 6 -and $node; $depth++) {
+		$node = $walker.GetParent($node)
+		if (-not $node) { break }
+		$tiles = @($node.FindAll($TreeScope::Descendants, $tileCond))
+		if ($tiles.Count -gt 0) { return $tiles }
+	}
+	return @()
+}
+
+function Test-StationTitle([string]$title, [string]$kind, [string]$wanted) {
+	if ($wanted) { return $title -eq $wanted }
+	if ($kind -eq 'discovery') { return $title -eq 'Discovery Station' }
+	return ($title -match "[\u2019']s Station$") -and $title -ne 'Discovery Station'
+}
+
+function Find-StationTile($win, [string]$kind, [string]$title) {
+	# Look on the shelf first; fall back to every tile on the page in case the shelf header isn't found.
+	foreach ($tile in (Get-StationShelfTiles $win)) {
+		if (Test-StationTitle (Get-TileTitle $tile) $kind $title) { return $tile }
+	}
 	$cond = New-Object System.Windows.Automation.PropertyCondition($AE::ClassNameProperty, 'GridViewItem')
 	foreach ($tile in $win.FindAll($TreeScope::Descendants, $cond)) {
-		$titleEl = Find-ById $tile 'TitleTextBlock'
-		$title = if ($titleEl) { $titleEl.Current.Name } else { '' }
-		if ($kind -eq 'discovery' -and $title -eq 'Discovery Station') { return $tile }
-		if ($kind -eq 'personal' -and ($title -match "[\u2019']s Station$") -and $title -ne 'Discovery Station') { return $tile }
+		if (Test-StationTitle (Get-TileTitle $tile) $kind $title) { return $tile }
 	}
 	return $null
 }
 
-function Invoke-PlayStation([string]$kind) {
-	$win = Get-OrStartAppleMusicWindow
-	return Use-ForegroundGuard $win { Invoke-PlayStationCore $win $kind }
+function Open-HomePage($win, [scriptblock]$ready) {
+	# Selects Home in the sidebar (unless $ready already finds what we need) and waits up to 5 s for $ready.
+	$found = & $ready
+	if ($found) { return $found }
+	$homeItem = Find-ById $win 'Sidebar_Home'
+	if (-not $homeItem) { throw 'The Home item was not found in the Apple Music sidebar.' }
+	(Get-Pattern $homeItem ([System.Windows.Automation.SelectionItemPattern]::Pattern)).Select()
+	$deadline = (Get-Date).AddSeconds(5)
+	while (-not $found -and (Get-Date) -lt $deadline) {
+		Start-Sleep -Milliseconds 200
+		$found = & $ready
+	}
+	return $found
 }
 
-function Invoke-PlayStationCore($win, [string]$kind) {
-	if ($true) {
-		$tile = Find-StationTile $win $kind
-		if (-not $tile) {
-			$homeItem = Find-ById $win 'Sidebar_Home'
-			if (-not $homeItem) { throw 'The Home item was not found in the Apple Music sidebar.' }
-			(Get-Pattern $homeItem ([System.Windows.Automation.SelectionItemPattern]::Pattern)).Select()
-			$deadline = (Get-Date).AddSeconds(5)
-			while (-not $tile -and (Get-Date) -lt $deadline) {
-				Start-Sleep -Milliseconds 200
-				$tile = Find-StationTile $win $kind
-			}
-		}
-		if (-not $tile) { throw "No $kind station on the Apple Music Home page." }
-		$before = Get-NowPlaying
-		$beforeTitle = if ($before) { $before.title } else { $null }
-		(Get-Pattern $tile ([System.Windows.Automation.InvokePattern]::Pattern)).Invoke()
-		# "Playing" alone doesn't prove the station started (something may already be playing), so also wait
-		# for the track to change.
-		$now = $null
-		for ($i = 0; $i -lt 25; $i++) {
-			Start-Sleep -Milliseconds 200
-			$now = Get-NowPlaying
-			if ($now -and $now.status -eq 'Playing' -and $now.title -ne $beforeTitle) { break }
-		}
-		$changed = [bool]($now -and $now.title -ne $beforeTitle)
-		return [ordered]@{ status = $(if ($now) { $now.status } else { $null }); changed = $changed; title = $(if ($now) { $now.title } else { $null }) }
+function Get-HomeStations {
+	# Titles of the tiles on the Home page's "Stations for You" shelf, in the order the app shows them.
+	$win = Get-OrStartAppleMusicWindow
+	$tiles = Open-HomePage $win { $t = @(Get-StationShelfTiles $win); if ($t.Count -gt 0) { , $t } else { $null } }
+	$names = New-Object System.Collections.ArrayList
+	foreach ($tile in @($tiles)) {
+		if (-not $tile) { continue }
+		$title = Get-TileTitle $tile
+		if ($title -and -not $names.Contains($title)) { $null = $names.Add($title) }
 	}
+	return , $names.ToArray()
+}
+
+function Invoke-PlayStation([string]$kind, [string]$title) {
+	$win = Get-OrStartAppleMusicWindow
+	return Use-ForegroundGuard $win { Invoke-PlayStationCore $win $kind $title }
+}
+
+function Invoke-PlayStationCore($win, [string]$kind, [string]$title) {
+	$tile = Open-HomePage $win { Find-StationTile $win $kind $title }
+	$label = if ($title) { "'$title'" } else { "$kind station" }
+	if (-not $tile) { throw "No $label on the Apple Music Home page." }
+	$before = Get-NowPlaying
+	$beforeTitle = if ($before) { $before.title } else { $null }
+	(Get-Pattern $tile ([System.Windows.Automation.InvokePattern]::Pattern)).Invoke()
+	# "Playing" alone doesn't prove the station started (something may already be playing), so also wait
+	# for the track to change.
+	$now = $null
+	for ($i = 0; $i -lt 25; $i++) {
+		Start-Sleep -Milliseconds 200
+		$now = Get-NowPlaying
+		if ($now -and $now.status -eq 'Playing' -and $now.title -ne $beforeTitle) { break }
+	}
+	$changed = [bool]($now -and $now.title -ne $beforeTitle)
+	return [ordered]@{ status = $(if ($now) { $now.status } else { $null }); changed = $changed; title = $(if ($now) { $now.title } else { $null }) }
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -463,7 +512,12 @@ while ($true) {
 			'thumbnails' { New-Thumbnails $a.items ([int]$a.size) }
 			'nowPlaying' { Get-NowPlaying }
 			'favorite' { Invoke-FavoriteCurrent }
-			'playStation' { Invoke-PlayStation ([string]$a.kind) }
+			'playStation' { Invoke-PlayStation ([string]$a.kind) ([string]$a.title) }
+			'listStations' {
+				# Opening the Home page can bring a visible Apple Music window to the front.
+				$amWin = Get-OrStartAppleMusicWindow
+				Use-ForegroundGuard $amWin { , (Get-HomeStations) }
+			}
 			default { throw "Unknown command: $($req.cmd)" }
 		}
 		Send ([ordered]@{ id = $id; ok = $true; result = $result })

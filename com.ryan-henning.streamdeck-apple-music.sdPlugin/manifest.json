@@ -7,8 +7,8 @@
 			"Name": "Browse Playlists",
 			"UUID": "com.ryan-henning.streamdeck-apple-music.playlist-dial",
 			"Icon": "imgs/actions/counter/icon",
-			"Tooltip": "Rotate to browse playlists; push to play, tap to shuffle.",
-			"PropertyInspectorPath": "ui/apple-music-settings.html",
+			"Tooltip": "Rotate to browse playlists, stations or both; push to play, tap to shuffle.",
+			"PropertyInspectorPath": "ui/playlist-dial.html",
 			"Controllers": [
 				"Encoder"
 			],
@@ -20,8 +20,8 @@
 			"Encoder": {
 				"layout": "layouts/apple-music-dial.json",
 				"TriggerDescription": {
-					"Rotate": "Browse playlists",
-					"Push": "Play playlist in order",
+					"Rotate": "Browse playlists or stations",
+					"Push": "Play playlist in order, or start station",
 					"Touch": "Tap: shuffle playlist · Hold: reload"
 				}
 			}

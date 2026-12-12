@@ -9,15 +9,27 @@ import { playlistItemId, readArtworkIndex } from "./playlist-artwork";
 const pluginDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const bridgeScript = path.join(pluginDir, "scripts", "apple-music-bridge.ps1");
 
+/** Picture shown for stations: the app's station covers come from the network and aren't cached on disk. */
+const stationArtFile = path.join(pluginDir, "imgs", "actions", "playlist-dial", "station.png");
+
 /** Size of the cover thumbnails pushed to the touch strip, in pixels. */
 const THUMB_SIZE = 144;
 
 /** A playlist from the Apple Music app's sidebar. */
 export interface AppPlaylist {
+	kind: "playlist";
 	name: string;
 	/** UI Automation id of the sidebar item; used to open and play it. */
 	automationId: string;
 	/** Small PNG of the cover as a data URL, when the app has one cached. */
+	artwork?: string;
+}
+
+/** A station tile from the "Stations for You" shelf on the Apple Music Home page. */
+export interface AppStation {
+	kind: "station";
+	/** The tile's title, e.g. "Ryan's Station"; used to find and press the tile. */
+	name: string;
 	artwork?: string;
 }
 
@@ -30,6 +42,9 @@ export interface NowPlaying {
 }
 
 export type StationKind = "personal" | "discovery";
+
+/** `changed` is true once the now-playing title moved on, which proves the station started. */
+export type StationPlayResult = { status: string | null; changed: boolean; title: string | null };
 
 type BridgeResponse = { id: number; ok: boolean; result?: unknown; error?: string };
 type SidebarItem = { name: string; aid: string; isFolder: boolean };
@@ -62,6 +77,14 @@ export class AppleMusicApp {
 		return withArt;
 	}
 
+	/** Lists the stations on the Home page's "Stations for You" shelf (opens Home in the app). */
+	async getStations(): Promise<AppStation[]> {
+		const names = (await this.request<string[]>("listStations", {}, 20_000)) ?? [];
+		streamDeck.logger.info(`Apple Music app: ${names.length} stations on the Home page`);
+		const artwork = this.stationArtwork();
+		return names.map((name) => ({ kind: "station", name, artwork }));
+	}
+
 	/** Opens the playlist in the app and presses Play (in order) or Shuffle. */
 	async play(playlist: AppPlaylist, shuffle: boolean): Promise<string | null> {
 		const result = await this.request<{ status: string | null }>("play", { aid: playlist.automationId, shuffle }, 20_000);
@@ -79,8 +102,13 @@ export class AppleMusicApp {
 	}
 
 	/** Starts the personal station ("<Name>'s Station") or Discovery Station from the app's Home page. */
-	async playStation(kind: StationKind): Promise<{ status: string | null; changed: boolean; title: string | null }> {
+	async playStation(kind: StationKind): Promise<StationPlayResult> {
 		return this.request("playStation", { kind }, 20_000);
+	}
+
+	/** Presses the Home page station tile with this title. */
+	async playStationNamed(title: string): Promise<StationPlayResult> {
+		return this.request("playStation", { title }, 20_000);
 	}
 
 	dispose(): void {
@@ -90,7 +118,7 @@ export class AppleMusicApp {
 	}
 
 	private async attachArtwork(items: SidebarItem[]): Promise<AppPlaylist[]> {
-		const playlists: AppPlaylist[] = items.map((i) => ({ name: i.name, automationId: i.aid }));
+		const playlists: AppPlaylist[] = items.map((i) => ({ kind: "playlist", name: i.name, automationId: i.aid }));
 		try {
 			const library = await this.findLibrary();
 			if (!library) {
@@ -127,6 +155,15 @@ export class AppleMusicApp {
 			streamDeck.logger.warn(`Could not load playlist artwork: ${(err as Error).message}`);
 		}
 		return playlists;
+	}
+
+	private stationArt: string | undefined;
+
+	private stationArtwork(): string | undefined {
+		if (this.stationArt === undefined && existsSync(stationArtFile)) {
+			this.stationArt = `data:image/png;base64,${readFileSync(stationArtFile).toString("base64")}`;
+		}
+		return this.stationArt;
 	}
 
 	private async findLibrary(): Promise<string | undefined> {
