@@ -348,29 +348,37 @@ function Get-TileTitle($tile) {
 
 function Get-StationShelfTiles($win) {
 	# Home page > "Stations for You" shelf. Tiles are GridViewItems without an AutomationId; their title is a
-	# Text element with AutomationId 'TitleTextBlock' ("Ryan's Station", "Discovery Station", ...). The shelf
-	# is found from its header: the nearest ancestor of the header that holds tiles is the shelf. Those tiles
-	# must all sit in one grid; tiles from several grids mean the walk reached the page and is seeing other
-	# shelves (or this shelf's grid isn't realized yet), so return nothing and let the caller wait or give up.
+	# Text element with AutomationId 'TitleTextBlock' ("Ryan's Station", "Discovery Station", ...). Each Home
+	# shelf is a ListViewItem of the page's ListView, named after its header and holding one GridView of tiles.
+	# Several elements carry the header's name (the shelf item, a named group, the header text), so try each:
+	# from it, then its ancestors, take the first tiles found, but only if they all sit in one grid. Tiles from
+	# several grids mean the walk reached the page and is seeing other shelves (or this shelf's grid isn't
+	# realized yet), so that candidate gives nothing and the caller waits or gives up.
 	$tileCond = New-Object System.Windows.Automation.PropertyCondition($AE::ClassNameProperty, 'GridViewItem')
 	$headerCond = New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, 'Stations for You')
-	$header = $win.FindFirst($TreeScope::Descendants, $headerCond)
-	if (-not $header) { return @() }
 	$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-	$node = $header
-	for ($depth = 0; $depth -lt 6 -and $node; $depth++) {
-		$node = $walker.GetParent($node)
-		if (-not $node) { break }
-		$tiles = @($node.FindAll($TreeScope::Descendants, $tileCond))
-		if ($tiles.Count -eq 0) { continue }
-		$grid = $walker.GetParent($tiles[0])
-		foreach ($tile in $tiles) {
-			$parent = $walker.GetParent($tile)
-			if (-not $grid -or -not $parent -or -not [System.Windows.Automation.Automation]::Compare($grid, $parent)) { return @() }
+	foreach ($header in $win.FindAll($TreeScope::Descendants, $headerCond)) {
+		$node = $header
+		for ($depth = 0; $depth -lt 6 -and $node; $depth++) {
+			$tiles = @($node.FindAll($TreeScope::Descendants, $tileCond))
+			if ($tiles.Count -gt 0) {
+				if (Test-OneGrid $walker $tiles) { return $tiles }
+				break
+			}
+			$node = $walker.GetParent($node)
 		}
-		return $tiles
 	}
 	return @()
+}
+
+function Test-OneGrid($walker, $tiles) {
+	$grid = $walker.GetParent($tiles[0])
+	if (-not $grid) { return $false }
+	foreach ($tile in $tiles) {
+		$parent = $walker.GetParent($tile)
+		if (-not $parent -or -not [System.Windows.Automation.Automation]::Compare($grid, $parent)) { return $false }
+	}
+	return $true
 }
 
 function Test-StationTitle([string]$title, [string]$kind, [string]$wanted) {
