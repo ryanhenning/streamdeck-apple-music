@@ -24,6 +24,7 @@ This repository contains a custom Stream Deck+ plugin built using Node.js/TypeSc
 - **Playlist dial (`src/actions/playlist-dial.ts`)**: rotate browses, push plays in order, touch tap shuffles, touch hold reloads. The `source` setting (`ui/playlist-dial.html`) picks playlists (default), stations, or both (stations first). Stations are the tiles of the Home page's "Stations for You" shelf (bridge `listStations`, found from the shelf header's nearest ancestor that holds `GridViewItem`s) and play via `playStation {title}`; they show a bundled `imgs/actions/playlist-dial/station.png` since their covers aren't cached on disk. State is kept per dial, so two dials can browse different sources.
 - **Play Station key (`src/actions/play-station.ts`)**: starts "<Name>'s Station" or "Discovery Station" from the Home page's "Stations for You" shelf (GridViewItem tiles matched by their `TitleTextBlock`).
 - **Favorite key (`src/actions/favorite-track.ts`)**: shows the current title and presses the app's Favorite button.
+- **Hook reference (`docs/apple-music-hooks.md`)**: every UI Automation element, id, file and API the plugin relies on in the Apple Music app, ranked by fragility, with how to verify each. Update it whenever a hook changes.
 - Do not use Apple's web-player tokens (music.apple.com) or scrape them; that breaks Apple's terms.
 
 ---
