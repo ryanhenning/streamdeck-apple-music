@@ -37,6 +37,11 @@ public delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hwnd, int idObjec
 [DllImport("user32.dll")] public static extern bool UnhookWinEvent(IntPtr hook);
 [DllImport("user32.dll")] public static extern int GetMessage(out MSG msg, IntPtr hwnd, uint min, uint max);
 [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
+[StructLayout(LayoutKind.Sequential)] public struct FLASHWINFO { public uint cbSize; public IntPtr hwnd; public uint dwFlags; public uint uCount; public uint dwTimeout; }
+[DllImport("user32.dll")] public static extern bool FlashWindowEx(ref FLASHWINFO fi);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+public delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+[DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc proc, IntPtr lParam);
 [StructLayout(LayoutKind.Sequential)] public struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public int x; public int y; }
 
 // Hand the foreground back to the window that had it, as soon as Apple Music takes it.
@@ -107,7 +112,40 @@ public static void Guard(IntPtr previous, uint pid) {
 
 // The action is done; Apple Music activates itself a little later, so keep guarding for a while.
 public static void GuardFor(int ms) {
-	lock (gate) { guardUntil = DateTime.UtcNow.AddMilliseconds(ms).Ticks; }
+	uint pid;
+	lock (gate) { guardUntil = DateTime.UtcNow.AddMilliseconds(ms).Ticks; pid = guardPid; }
+	ClearFlashLater(pid, ms);
+}
+
+// When Apple Music asks for the foreground and Windows refuses (because the guard handed it back), Windows
+// flashes its taskbar button instead, and keeps flashing until it's clicked; that also holds an auto-hidden
+// taskbar open. Stop the flash a few times through the end of the guard, since the refused requests keep
+// coming while it lasts.
+static System.Threading.Timer flashTimer;
+public static void ClearFlashLater(uint pid, int guardMs) {
+	int ticks = 0, last = guardMs / 500 + 4;
+	lock (gate) {
+		if (flashTimer != null) flashTimer.Dispose();
+		flashTimer = new System.Threading.Timer(_ => {
+			StopFlashing(pid);
+			if (++ticks >= last) lock (gate) { if (flashTimer != null) flashTimer.Dispose(); flashTimer = null; }
+		}, null, 250, 500);
+	}
+}
+
+public static void StopFlashing(uint pid) {
+	EnumWindows((h, l) => {
+		uint p;
+		GetWindowThreadProcessId(h, out p);
+		if (p == pid && IsWindowVisible(h)) {
+			var fi = new FLASHWINFO();
+			fi.cbSize = (uint)Marshal.SizeOf(fi);
+			fi.hwnd = h;
+			fi.dwFlags = 0; // FLASHW_STOP
+			FlashWindowEx(ref fi);
+		}
+		return true;
+	}, IntPtr.Zero);
 }
 '@
 
