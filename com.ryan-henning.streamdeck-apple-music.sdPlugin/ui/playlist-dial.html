@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <title>Browse Playlists</title>
+    <script src="https://sdpi-components.dev/releases/v3/sdpi-components.js"></script>
+</head>
+<body>
+    <sdpi-item label="Scroll through">
+        <sdpi-select setting="source" default="playlists">
+            <option value="playlists">Playlists</option>
+            <option value="stations">Stations</option>
+            <option value="both">Stations and playlists</option>
+        </sdpi-select>
+    </sdpi-item>
+
+    <sdpi-item label="Library folder">
+        <sdpi-textfield setting="libraryPath" global placeholder="Found automatically"></sdpi-textfield>
+    </sdpi-item>
+
+    <sdpi-item label="Info">
+        <p>Playlists come from the Apple Music sidebar. Stations are the tiles on the Home page's
+        "Stations for You" shelf; listing them opens Home in the app. Hold the touch strip to reload.</p>
+        <p>Needs the Apple Music app for Windows (Microsoft Store) to be running. No Apple account details are used.
+        Leave the library folder empty unless playlist covers are missing; then point it at your
+        "Apple Music Library.musiclibrary" folder.</p>
+        <p>Not affiliated with or endorsed by Apple.</p>
+    </sdpi-item>
+</body>
+</html>

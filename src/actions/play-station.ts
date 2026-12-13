@@ -1,6 +1,7 @@
 import { action, KeyDownEvent, SingletonAction, streamDeck, WillAppearEvent, DidReceiveSettingsEvent } from "@elgato/streamdeck";
 import type { JsonObject } from "@elgato/utils";
 import { appleMusicApp, StationKind } from "../services/apple-music-app";
+import { DISCOVERY, PERSONAL, stationArt } from "../services/station-art";
 
 export type PlayStationSettings = JsonObject & {
 	/** Which station the key starts. Defaults to the personal station. */
@@ -8,8 +9,14 @@ export type PlayStationSettings = JsonObject & {
 };
 
 const LABELS: Record<StationKind, string> = {
-	personal: "My\nStation",
-	discovery: "Discovery\nStation"
+	personal: "My Station",
+	discovery: "Discovery"
+};
+
+/** The same cover the playlist dial shows for this station, with room at the bottom for the title. */
+const ART: Record<StationKind, string> = {
+	personal: stationArt(PERSONAL, { titleBelow: true }),
+	discovery: stationArt(DISCOVERY, { titleBelow: true })
 };
 
 /** Key that starts your personal station or Discovery Station in the Apple Music app. */
@@ -18,11 +25,17 @@ export class PlayStationAction extends SingletonAction<PlayStationSettings> {
 	private busy = false;
 
 	override async onWillAppear(ev: WillAppearEvent<PlayStationSettings>): Promise<void> {
-		if (ev.action.isKey()) await ev.action.setTitle(LABELS[stationOf(ev.payload.settings)]);
+		await this.show(ev);
 	}
 
 	override async onDidReceiveSettings(ev: DidReceiveSettingsEvent<PlayStationSettings>): Promise<void> {
-		if (ev.action.isKey()) await ev.action.setTitle(LABELS[stationOf(ev.payload.settings)]);
+		await this.show(ev);
+	}
+
+	private async show(ev: WillAppearEvent<PlayStationSettings> | DidReceiveSettingsEvent<PlayStationSettings>): Promise<void> {
+		if (!ev.action.isKey()) return;
+		const kind = stationOf(ev.payload.settings);
+		await Promise.all([ev.action.setImage(ART[kind]), ev.action.setTitle(LABELS[kind])]);
 	}
 
 	override async onKeyDown(ev: KeyDownEvent<PlayStationSettings>): Promise<void> {

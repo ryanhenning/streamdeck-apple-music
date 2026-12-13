@@ -1,11 +1,20 @@
 # Node.js
 node_modules/
 
+# Test output
+coverage/
+
 # Stream Deck files
 *.sdPlugin/bin
 *.sdPlugin/logs
+*.streamDeckPlugin
 
 # Local credentials and cache
 config.local.json
 .cache/
 *.local.json
+logs/
+*.log
+
+# Claude Code agent worktrees
+.claude/worktrees/

@@ -13,7 +13,9 @@
 #   thumbnails {items:[{src,dst}], size} -> resize artwork JPEGs to small PNGs for the touch strip
 #   nowPlaying           -> title / artist / status from Windows media controls
 #   favorite             -> press the now-playing bar's Favorite button
-#   playStation {kind}   -> start "<Name>'s Station" (kind=personal) or "Discovery Station" (kind=discovery)
+#   playStation {kind, title} -> start "<Name>'s Station" (kind=personal), "Discovery Station" (kind=discovery),
+#                        or, when title is given, the Home page station tile with that title
+#   listStations         -> titles of the tiles on the Home page's "Stations for You" shelf
 #   ping
 
 $ErrorActionPreference = 'Stop'
@@ -35,6 +37,11 @@ public delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hwnd, int idObjec
 [DllImport("user32.dll")] public static extern bool UnhookWinEvent(IntPtr hook);
 [DllImport("user32.dll")] public static extern int GetMessage(out MSG msg, IntPtr hwnd, uint min, uint max);
 [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
+[StructLayout(LayoutKind.Sequential)] public struct FLASHWINFO { public uint cbSize; public IntPtr hwnd; public uint dwFlags; public uint uCount; public uint dwTimeout; }
+[DllImport("user32.dll")] public static extern bool FlashWindowEx(ref FLASHWINFO fi);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+public delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+[DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc proc, IntPtr lParam);
 [StructLayout(LayoutKind.Sequential)] public struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public int x; public int y; }
 
 // Hand the foreground back to the window that had it, as soon as Apple Music takes it.
@@ -105,7 +112,40 @@ public static void Guard(IntPtr previous, uint pid) {
 
 // The action is done; Apple Music activates itself a little later, so keep guarding for a while.
 public static void GuardFor(int ms) {
-	lock (gate) { guardUntil = DateTime.UtcNow.AddMilliseconds(ms).Ticks; }
+	uint pid;
+	lock (gate) { guardUntil = DateTime.UtcNow.AddMilliseconds(ms).Ticks; pid = guardPid; }
+	ClearFlashLater(pid, ms);
+}
+
+// When Apple Music asks for the foreground and Windows refuses (because the guard handed it back), Windows
+// flashes its taskbar button instead, and keeps flashing until it's clicked; that also holds an auto-hidden
+// taskbar open. Stop the flash a few times through the end of the guard, since the refused requests keep
+// coming while it lasts.
+static System.Threading.Timer flashTimer;
+public static void ClearFlashLater(uint pid, int guardMs) {
+	int ticks = 0, last = guardMs / 500 + 4;
+	lock (gate) {
+		if (flashTimer != null) flashTimer.Dispose();
+		flashTimer = new System.Threading.Timer(_ => {
+			StopFlashing(pid);
+			if (++ticks >= last) lock (gate) { if (flashTimer != null) flashTimer.Dispose(); flashTimer = null; }
+		}, null, 250, 500);
+	}
+}
+
+public static void StopFlashing(uint pid) {
+	EnumWindows((h, l) => {
+		uint p;
+		GetWindowThreadProcessId(h, out p);
+		if (p == pid && IsWindowVisible(h)) {
+			var fi = new FLASHWINFO();
+			fi.cbSize = (uint)Marshal.SizeOf(fi);
+			fi.hwnd = h;
+			fi.dwFlags = 0; // FLASHW_STOP
+			FlashWindowEx(ref fi);
+		}
+		return true;
+	}, IntPtr.Zero);
 }
 '@
 
@@ -338,52 +378,115 @@ function Invoke-FavoriteCurrent {
 	return [ordered]@{ before = $before; after = $button.Current.Name }
 }
 
-function Find-StationTile($win, [string]$kind) {
+function Get-TileTitle($tile) {
+	$titleEl = Find-ById $tile 'TitleTextBlock'
+	if ($titleEl) { return $titleEl.Current.Name }
+	return ''
+}
+
+function Get-StationShelfTiles($win) {
 	# Home page > "Stations for You" shelf. Tiles are GridViewItems without an AutomationId; their title is a
-	# Text element with AutomationId 'TitleTextBlock' ("Ryan's Station", "Discovery Station").
+	# Text element with AutomationId 'TitleTextBlock' ("Ryan's Station", "Discovery Station", ...). Each Home
+	# shelf is a ListViewItem of the page's ListView, named after its header and holding one GridView of tiles.
+	# Several elements carry the header's name (the shelf item, a named group, the header text), so try each:
+	# from it, then its ancestors, take the first tiles found, but only if they all sit in one grid. Tiles from
+	# several grids mean the walk reached the page and is seeing other shelves (or this shelf's grid isn't
+	# realized yet), so that candidate gives nothing and the caller waits or gives up.
+	$tileCond = New-Object System.Windows.Automation.PropertyCondition($AE::ClassNameProperty, 'GridViewItem')
+	$headerCond = New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, 'Stations for You')
+	$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+	foreach ($header in $win.FindAll($TreeScope::Descendants, $headerCond)) {
+		$node = $header
+		for ($depth = 0; $depth -lt 6 -and $node; $depth++) {
+			$tiles = @($node.FindAll($TreeScope::Descendants, $tileCond))
+			if ($tiles.Count -gt 0) {
+				if (Test-OneGrid $walker $tiles) { return $tiles }
+				break
+			}
+			$node = $walker.GetParent($node)
+		}
+	}
+	return @()
+}
+
+function Test-OneGrid($walker, $tiles) {
+	$grid = $walker.GetParent($tiles[0])
+	if (-not $grid) { return $false }
+	foreach ($tile in $tiles) {
+		$parent = $walker.GetParent($tile)
+		if (-not $parent -or -not [System.Windows.Automation.Automation]::Compare($grid, $parent)) { return $false }
+	}
+	return $true
+}
+
+function Test-StationTitle([string]$title, [string]$kind, [string]$wanted) {
+	if ($wanted) { return $title -eq $wanted }
+	if ($kind -eq 'discovery') { return $title -eq 'Discovery Station' }
+	return ($title -match "[\u2019']s Station$") -and $title -ne 'Discovery Station'
+}
+
+function Find-StationTile($win, [string]$kind, [string]$title) {
+	# Look on the shelf first; fall back to every tile on the page in case the shelf header isn't found.
+	foreach ($tile in (Get-StationShelfTiles $win)) {
+		if (Test-StationTitle (Get-TileTitle $tile) $kind $title) { return $tile }
+	}
 	$cond = New-Object System.Windows.Automation.PropertyCondition($AE::ClassNameProperty, 'GridViewItem')
 	foreach ($tile in $win.FindAll($TreeScope::Descendants, $cond)) {
-		$titleEl = Find-ById $tile 'TitleTextBlock'
-		$title = if ($titleEl) { $titleEl.Current.Name } else { '' }
-		if ($kind -eq 'discovery' -and $title -eq 'Discovery Station') { return $tile }
-		if ($kind -eq 'personal' -and ($title -match "[\u2019']s Station$") -and $title -ne 'Discovery Station') { return $tile }
+		if (Test-StationTitle (Get-TileTitle $tile) $kind $title) { return $tile }
 	}
 	return $null
 }
 
-function Invoke-PlayStation([string]$kind) {
-	$win = Get-OrStartAppleMusicWindow
-	return Use-ForegroundGuard $win { Invoke-PlayStationCore $win $kind }
+function Open-HomePage($win, [scriptblock]$ready) {
+	# Selects Home in the sidebar (unless $ready already finds what we need) and waits up to 5 s for $ready.
+	$found = & $ready
+	if ($found) { return $found }
+	$homeItem = Find-ById $win 'Sidebar_Home'
+	if (-not $homeItem) { throw 'The Home item was not found in the Apple Music sidebar.' }
+	(Get-Pattern $homeItem ([System.Windows.Automation.SelectionItemPattern]::Pattern)).Select()
+	$deadline = (Get-Date).AddSeconds(5)
+	while (-not $found -and (Get-Date) -lt $deadline) {
+		Start-Sleep -Milliseconds 200
+		$found = & $ready
+	}
+	return $found
 }
 
-function Invoke-PlayStationCore($win, [string]$kind) {
-	if ($true) {
-		$tile = Find-StationTile $win $kind
-		if (-not $tile) {
-			$homeItem = Find-ById $win 'Sidebar_Home'
-			if (-not $homeItem) { throw 'The Home item was not found in the Apple Music sidebar.' }
-			(Get-Pattern $homeItem ([System.Windows.Automation.SelectionItemPattern]::Pattern)).Select()
-			$deadline = (Get-Date).AddSeconds(5)
-			while (-not $tile -and (Get-Date) -lt $deadline) {
-				Start-Sleep -Milliseconds 200
-				$tile = Find-StationTile $win $kind
-			}
-		}
-		if (-not $tile) { throw "No $kind station on the Apple Music Home page." }
-		$before = Get-NowPlaying
-		$beforeTitle = if ($before) { $before.title } else { $null }
-		(Get-Pattern $tile ([System.Windows.Automation.InvokePattern]::Pattern)).Invoke()
-		# "Playing" alone doesn't prove the station started (something may already be playing), so also wait
-		# for the track to change.
-		$now = $null
-		for ($i = 0; $i -lt 25; $i++) {
-			Start-Sleep -Milliseconds 200
-			$now = Get-NowPlaying
-			if ($now -and $now.status -eq 'Playing' -and $now.title -ne $beforeTitle) { break }
-		}
-		$changed = [bool]($now -and $now.title -ne $beforeTitle)
-		return [ordered]@{ status = $(if ($now) { $now.status } else { $null }); changed = $changed; title = $(if ($now) { $now.title } else { $null }) }
+function Get-HomeStations {
+	# Titles of the tiles on the Home page's "Stations for You" shelf, in the order the app shows them.
+	$win = Get-OrStartAppleMusicWindow
+	$tiles = Open-HomePage $win { $t = @(Get-StationShelfTiles $win); if ($t.Count -gt 0) { , $t } else { $null } }
+	$names = New-Object System.Collections.ArrayList
+	foreach ($tile in @($tiles)) {
+		if (-not $tile) { continue }
+		$title = Get-TileTitle $tile
+		if ($title -and -not $names.Contains($title)) { $null = $names.Add($title) }
 	}
+	return , $names.ToArray()
+}
+
+function Invoke-PlayStation([string]$kind, [string]$title) {
+	$win = Get-OrStartAppleMusicWindow
+	return Use-ForegroundGuard $win { Invoke-PlayStationCore $win $kind $title }
+}
+
+function Invoke-PlayStationCore($win, [string]$kind, [string]$title) {
+	$tile = Open-HomePage $win { Find-StationTile $win $kind $title }
+	$label = if ($title) { "'$title'" } else { "$kind station" }
+	if (-not $tile) { throw "No $label on the Apple Music Home page." }
+	$before = Get-NowPlaying
+	$beforeTitle = if ($before) { $before.title } else { $null }
+	(Get-Pattern $tile ([System.Windows.Automation.InvokePattern]::Pattern)).Invoke()
+	# "Playing" alone doesn't prove the station started (something may already be playing), so also wait
+	# for the track to change.
+	$now = $null
+	for ($i = 0; $i -lt 25; $i++) {
+		Start-Sleep -Milliseconds 200
+		$now = Get-NowPlaying
+		if ($now -and $now.status -eq 'Playing' -and $now.title -ne $beforeTitle) { break }
+	}
+	$changed = [bool]($now -and $now.title -ne $beforeTitle)
+	return [ordered]@{ status = $(if ($now) { $now.status } else { $null }); changed = $changed; title = $(if ($now) { $now.title } else { $null }) }
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -463,7 +566,12 @@ while ($true) {
 			'thumbnails' { New-Thumbnails $a.items ([int]$a.size) }
 			'nowPlaying' { Get-NowPlaying }
 			'favorite' { Invoke-FavoriteCurrent }
-			'playStation' { Invoke-PlayStation ([string]$a.kind) }
+			'playStation' { Invoke-PlayStation ([string]$a.kind) ([string]$a.title) }
+			'listStations' {
+				# Opening the Home page can bring a visible Apple Music window to the front.
+				$amWin = Get-OrStartAppleMusicWindow
+				Use-ForegroundGuard $amWin { , (Get-HomeStations) }
+			}
 			default { throw "Unknown command: $($req.cmd)" }
 		}
 		Send ([ordered]@{ id = $id; ok = $true; result = $result })
