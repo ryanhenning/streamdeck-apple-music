@@ -5,12 +5,10 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { playlistItemId, readArtworkIndex } from "./playlist-artwork";
+import { stationArt } from "./station-art";
 
 const pluginDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const bridgeScript = path.join(pluginDir, "scripts", "apple-music-bridge.ps1");
-
-/** Picture shown for stations: the app's station covers come from the network and aren't cached on disk. */
-const stationArtFile = path.join(pluginDir, "imgs", "actions", "playlist-dial", "station.png");
 
 /** Size of the cover thumbnails pushed to the touch strip, in pixels. */
 const THUMB_SIZE = 144;
@@ -84,8 +82,7 @@ export class AppleMusicApp {
 	async getStations(): Promise<AppStation[]> {
 		const names = (await this.request<string[]>("listStations", {}, 30_000)) ?? [];
 		streamDeck.logger.info(`Apple Music app: ${names.length} stations on the Home page`);
-		const artwork = this.stationArtwork();
-		return names.map((name) => ({ kind: "station", name, artwork }));
+		return names.map((name) => ({ kind: "station", name, artwork: stationArt(name) }));
 	}
 
 	/** Opens the playlist in the app and presses Play (in order) or Shuffle. */
@@ -158,15 +155,6 @@ export class AppleMusicApp {
 			streamDeck.logger.warn(`Could not load playlist artwork: ${(err as Error).message}`);
 		}
 		return playlists;
-	}
-
-	private stationArt: string | undefined;
-
-	private stationArtwork(): string | undefined {
-		if (this.stationArt === undefined && existsSync(stationArtFile)) {
-			this.stationArt = `data:image/png;base64,${readFileSync(stationArtFile).toString("base64")}`;
-		}
-		return this.stationArt;
 	}
 
 	private async findLibrary(): Promise<string | undefined> {

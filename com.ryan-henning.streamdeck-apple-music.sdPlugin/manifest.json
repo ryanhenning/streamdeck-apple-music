@@ -6,7 +6,7 @@
 		{
 			"Name": "Browse Playlists",
 			"UUID": "com.ryan-henning.streamdeck-apple-music.playlist-dial",
-			"Icon": "imgs/actions/counter/icon",
+			"Icon": "imgs/actions/playlist-dial/icon",
 			"Tooltip": "Rotate to browse playlists, stations or both; push to play, tap to shuffle.",
 			"PropertyInspectorPath": "ui/playlist-dial.html",
 			"Controllers": [
@@ -14,10 +14,11 @@
 			],
 			"States": [
 				{
-					"Image": "imgs/actions/counter/key"
+					"Image": "imgs/actions/playlist-dial/key"
 				}
 			],
 			"Encoder": {
+				"Icon": "imgs/actions/playlist-dial/encoder",
 				"layout": "layouts/apple-music-dial.json",
 				"TriggerDescription": {
 					"Rotate": "Browse playlists or stations",
@@ -29,7 +30,7 @@
 		{
 			"Name": "Favorite Track",
 			"UUID": "com.ryan-henning.streamdeck-apple-music.favorite",
-			"Icon": "imgs/actions/counter/icon",
+			"Icon": "imgs/actions/favorite/icon",
 			"Tooltip": "Favorites the song playing in Apple Music.",
 			"PropertyInspectorPath": "ui/apple-music-settings.html",
 			"Controllers": [
@@ -37,7 +38,7 @@
 			],
 			"States": [
 				{
-					"Image": "imgs/actions/counter/key",
+					"Image": "imgs/actions/favorite/key",
 					"Title": "♥ Favorite",
 					"TitleAlignment": "middle"
 				}
@@ -46,7 +47,7 @@
 		{
 			"Name": "Play Station",
 			"UUID": "com.ryan-henning.streamdeck-apple-music.station",
-			"Icon": "imgs/actions/counter/icon",
+			"Icon": "imgs/actions/station/icon",
 			"Tooltip": "Starts your personal station or Discovery Station.",
 			"PropertyInspectorPath": "ui/station.html",
 			"Controllers": [
@@ -54,8 +55,9 @@
 			],
 			"States": [
 				{
-					"Image": "imgs/actions/counter/key",
-					"TitleAlignment": "middle"
+					"Image": "imgs/actions/station/key",
+					"TitleAlignment": "bottom",
+					"FontSize": 9
 				}
 			]
 		}
