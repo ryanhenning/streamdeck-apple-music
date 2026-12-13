@@ -77,9 +77,12 @@ export class AppleMusicApp {
 		return withArt;
 	}
 
-	/** Lists the stations on the Home page's "Stations for You" shelf (opens Home in the app). */
+	/**
+	 * Lists the stations on the Home page's "Stations for You" shelf (opens Home in the app).
+	 * 30 s like listPlaylists: a cold start of the app plus waiting for Home can take more than 20 s.
+	 */
 	async getStations(): Promise<AppStation[]> {
-		const names = (await this.request<string[]>("listStations", {}, 20_000)) ?? [];
+		const names = (await this.request<string[]>("listStations", {}, 30_000)) ?? [];
 		streamDeck.logger.info(`Apple Music app: ${names.length} stations on the Home page`);
 		const artwork = this.stationArtwork();
 		return names.map((name) => ({ kind: "station", name, artwork }));

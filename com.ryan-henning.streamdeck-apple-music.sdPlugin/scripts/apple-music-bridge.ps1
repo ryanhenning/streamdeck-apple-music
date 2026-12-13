@@ -349,7 +349,9 @@ function Get-TileTitle($tile) {
 function Get-StationShelfTiles($win) {
 	# Home page > "Stations for You" shelf. Tiles are GridViewItems without an AutomationId; their title is a
 	# Text element with AutomationId 'TitleTextBlock' ("Ryan's Station", "Discovery Station", ...). The shelf
-	# is found from its header: the nearest ancestor of the header that holds tiles is the shelf.
+	# is found from its header: the nearest ancestor of the header that holds tiles is the shelf. Those tiles
+	# must all sit in one grid; tiles from several grids mean the walk reached the page and is seeing other
+	# shelves (or this shelf's grid isn't realized yet), so return nothing and let the caller wait or give up.
 	$tileCond = New-Object System.Windows.Automation.PropertyCondition($AE::ClassNameProperty, 'GridViewItem')
 	$headerCond = New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, 'Stations for You')
 	$header = $win.FindFirst($TreeScope::Descendants, $headerCond)
@@ -360,7 +362,13 @@ function Get-StationShelfTiles($win) {
 		$node = $walker.GetParent($node)
 		if (-not $node) { break }
 		$tiles = @($node.FindAll($TreeScope::Descendants, $tileCond))
-		if ($tiles.Count -gt 0) { return $tiles }
+		if ($tiles.Count -eq 0) { continue }
+		$grid = $walker.GetParent($tiles[0])
+		foreach ($tile in $tiles) {
+			$parent = $walker.GetParent($tile)
+			if (-not $grid -or -not $parent -or -not [System.Windows.Automation.Automation]::Compare($grid, $parent)) { return @() }
+		}
+		return $tiles
 	}
 	return @()
 }

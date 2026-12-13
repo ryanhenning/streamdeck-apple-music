@@ -12,7 +12,7 @@ import {
 } from "@elgato/streamdeck";
 import type { JsonObject } from "@elgato/utils";
 import { appleMusicApp, AppPlaylist, AppStation } from "../services/apple-music-app";
-import { DialSource, itemsFor, sourceOf, truncate, wrapIndex } from "./playlist-dial-helpers";
+import { DialSource, itemsFor, ListCache, sourceOf, truncate, wrapIndex } from "./playlist-dial-helpers";
 
 export type PlaylistDialSettings = JsonObject & {
 	/** What the dial scrolls through: "playlists" (default), "stations" or "both". */
@@ -48,6 +48,9 @@ const NOUN: Record<DialSource, string> = { playlists: "playlists", stations: "st
 @action({ UUID: "com.ryan-henning.streamdeck-apple-music.playlist-dial" })
 export class PlaylistDialAction extends SingletonAction<PlaylistDialSettings> {
 	private dials = new Map<string, DialState>();
+	/** Lists shared by every dial and kept across page switches; only a touch-strip hold asks the app again. */
+	private playlists = new ListCache<AppPlaylist>(() => appleMusicApp.getPlaylists());
+	private stations = new ListCache<AppStation>(() => appleMusicApp.getStations());
 
 	override async onWillAppear(ev: WillAppearEvent<PlaylistDialSettings>): Promise<void> {
 		if (!ev.action.isDial()) return;
@@ -98,7 +101,7 @@ export class PlaylistDialAction extends SingletonAction<PlaylistDialSettings> {
 		const state = this.stateFor(ev.action.id, ev.payload.settings);
 		if (ev.payload.hold) {
 			const current = state.items[state.index];
-			await this.load(ev.action, state, current ? { currentName: current.name, currentKind: current.kind } : undefined);
+			await this.load(ev.action, state, current ? { currentName: current.name, currentKind: current.kind } : undefined, true);
 			return;
 		}
 		await this.playCurrent(ev.action, state, true);
@@ -154,15 +157,20 @@ export class PlaylistDialAction extends SingletonAction<PlaylistDialSettings> {
 		if (next) await this.playItem(dial, state, next.item, next.shuffle);
 	}
 
-	private load(dial: DialAction<PlaylistDialSettings>, state: DialState, keep?: Pick<PlaylistDialSettings, "currentName" | "currentKind">): Promise<void> {
+	private load(
+		dial: DialAction<PlaylistDialSettings>,
+		state: DialState,
+		keep?: Pick<PlaylistDialSettings, "currentName" | "currentKind">,
+		refresh = false
+	): Promise<void> {
 		state.loading ??= (async () => {
 			const source = state.source;
 			const noun = NOUN[source];
 			await dial.setFeedback({ title: "Apple Music", subtitle: `Loading ${noun}…`, counter: "", art: "" });
 			try {
 				// Stations first: listing them opens the Home page, and listing playlists doesn't navigate.
-				const stations = source === "playlists" ? [] : await appleMusicApp.getStations();
-				const playlists = source === "stations" ? [] : await appleMusicApp.getPlaylists();
+				const stations = source === "playlists" ? [] : await this.getStations(source, refresh);
+				const playlists = source === "stations" ? [] : await this.playlists.get(refresh);
 				// The setting may have changed while this was loading; that change starts its own load.
 				if (state.source !== source) return;
 				state.items = itemsFor<DialItem, DialItem>(source, stations, playlists);
@@ -183,6 +191,17 @@ export class PlaylistDialAction extends SingletonAction<PlaylistDialSettings> {
 			state.loading = null;
 		});
 		return state.loading;
+	}
+
+	/** With both, a station failure (no Home shelf, timeout) still leaves the playlists to browse. */
+	private async getStations(source: DialSource, refresh: boolean): Promise<AppStation[]> {
+		try {
+			return await this.stations.get(refresh);
+		} catch (err) {
+			if (source !== "both") throw err;
+			streamDeck.logger.warn(`Could not load stations, showing playlists only: ${(err as Error).message}`);
+			return [];
+		}
 	}
 
 	private async render(dial: DialAction<PlaylistDialSettings>, state: DialState): Promise<void> {

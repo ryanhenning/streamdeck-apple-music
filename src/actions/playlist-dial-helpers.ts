@@ -23,3 +23,26 @@ export function itemsFor<S, P>(source: DialSource, stations: S[], playlists: P[]
 	if (source === "playlists") return [...playlists];
 	return [...stations, ...playlists];
 }
+
+/**
+ * Holds one fetched list for every dial that shows it, so dials don't each ask the app and a dial that
+ * reappears (page or profile switch) renders straight from memory. Concurrent requests share one fetch;
+ * failures aren't cached.
+ */
+export class ListCache<T> {
+	private items: T[] | undefined;
+	private inflight: Promise<T[]> | undefined;
+
+	constructor(private readonly fetch: () => Promise<T[]>) {}
+
+	/** The cached list, or a fresh fetch when there is none or `refresh` is set (joining one already running). */
+	get(refresh = false): Promise<T[]> {
+		if (!refresh && this.items) return Promise.resolve(this.items);
+		this.inflight ??= this.fetch()
+			.then((items) => (this.items = items))
+			.finally(() => {
+				this.inflight = undefined;
+			});
+		return this.inflight;
+	}
+}
